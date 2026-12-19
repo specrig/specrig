@@ -37,3 +37,7 @@ checks:
   - {mode: spec, path: specrig/spec.md, verdict: refused, ways: []}
   - {mode: platform, path: specrig/audit.md, verdict: refused, ways: []}
   - {mode: auto, path: specrig/redgreen.md, verdict: refused, ways: []}
+
+  # The model of a feature is the specification's, though tests/ is the suite's.
+  - {mode: spec, path: tests/cells/payments.yaml, verdict: allowed}
+  - {mode: redgreen, path: tests/cells/payments.yaml, verdict: refused, ways: [spec mode]}
