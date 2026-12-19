@@ -36,7 +36,11 @@ cycle without a stop, naming the services by path — `./services/shop`, or `./.
 for every service below a directory — and grants an area with
 `/specrig:allow <area>`. One mode holds for every service the task names, and a
 service it does not name is closed whole for the rest of the session, or until a
-command names it.
+command names it. A switch names, for each service, where its `specrig/` is: the
+text of the step the mode opens, which the stack's tool writes beside `specrig.md`.
+
+`/specrig:audit` asks for an audit of the services' cases, or a review of a feature
+for completeness, as each service's `specrig/audit.md` says. It changes no mode.
 
 The rules come from the tool version the service depends on: the hook asks the tool
 the marker names for them once a session, and again when the marker changes, and

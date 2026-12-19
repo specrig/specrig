@@ -75,6 +75,44 @@ func TestPromptSwitchesTheServiceNamedByItsPath(t *testing.T) {
 	}
 }
 
+func TestASwitchNamesWhereTheServicesStepsAre(t *testing.T) {
+	f := newFixture(t, allowing)
+	if err := os.MkdirAll(filepath.Join(f.svc, "specrig"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out := f.prompt("/specrig:spec ./services/kostej ./services/shark")
+
+	if !strings.Contains(out, "services/kostej:\nbrief of spec\nThe files the mode names are in services/kostej/specrig/.") ||
+		strings.Contains(out, "services/shark/specrig") {
+		t.Errorf("context:\n%s", out)
+	}
+}
+
+func TestAnAuditNamesEachServicesAuditAndChangesNoMode(t *testing.T) {
+	f := newFixture(t, allowing)
+	if err := os.MkdirAll(filepath.Join(f.svc, "specrig"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.svc, "specrig", "audit.md"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.prompt("/specrig:spec ./services/shark")
+
+	out := f.prompt("/specrig:audit ./services/kostej ./services/shark the packing feature")
+
+	if !strings.Contains(out, "services/kostej: work as services/kostej/specrig/audit.md says.") ||
+		!strings.Contains(out, "services/shark has no specrig/audit.md") {
+		t.Errorf("context:\n%s", out)
+	}
+	if st := f.h.load("s1"); st.Mode != "spec" || st.modeOf(f.other) != "spec" || st.modeOf(f.svc) != unswitched {
+		t.Errorf("state %+v", st)
+	}
+	if len(f.calls) != 1 {
+		t.Errorf("the guard was asked %v", f.calls)
+	}
+}
+
 // No layout of a repository is assumed, so a bare name is the task's text even
 // when a service directory carries it.
 func TestPromptTakesAServiceOnlyByItsPath(t *testing.T) {

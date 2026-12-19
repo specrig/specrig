@@ -32,3 +32,8 @@ checks:
   # The area naming more of the path before its first wildcard decides.
   - {mode: spec, path: api/openapi.yaml, verdict: refused, ways: [platform mode]}
   - {mode: platform, path: api/openapi.yaml, verdict: allowed}
+
+  # The steps' text under specrig/ is the stack's tool's, like specrig.md.
+  - {mode: spec, path: specrig/spec.md, verdict: refused, ways: []}
+  - {mode: platform, path: specrig/audit.md, verdict: refused, ways: []}
+  - {mode: auto, path: specrig/redgreen.md, verdict: refused, ways: []}

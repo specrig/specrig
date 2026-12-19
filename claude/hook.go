@@ -125,6 +125,9 @@ func (h hook) prompt(in input) string {
 		h.save(in.SessionID, st)
 		return out
 	}
+	if command == "audit" {
+		return audit(in.Cwd, services)
+	}
 
 	var b strings.Builder
 	switched := false
@@ -138,6 +141,9 @@ func (h hook) prompt(in input) string {
 				text += "\nThis switch is the approval of the specification handed over in spec mode."
 			} else if command == unswitched {
 				text += "\nThis switch is not an approval: the service was not in spec mode."
+			}
+			if steps := filepath.Join(svc, "specrig"); isDir(steps) {
+				text += "\nThe files the mode names are in " + display(in.Cwd, steps) + "/."
 			}
 			fmt.Fprintf(&b, "%s:\n%s\n\n", name, text)
 		case service.NoModes:
@@ -153,6 +159,32 @@ func (h hook) prompt(in input) string {
 	h.save(in.SessionID, st)
 	return fmt.Sprintf("The human switched to %s mode, for %s; every other service is closed while it is on, "+
 		"and nothing is granted.\n\n%s", command, h.names(in.Cwd, services), b.String())
+}
+
+// audit answers /specrig:audit: it changes no mode, and names each service's
+// specrig/audit.md.
+func audit(cwd string, services []string) string {
+	var b strings.Builder
+	found := false
+	for _, svc := range services {
+		name := display(cwd, svc)
+		file := filepath.Join(svc, "specrig", "audit.md")
+		if _, err := os.Stat(file); err != nil {
+			fmt.Fprintf(&b, "%s has no specrig/audit.md: its tool predates it, or its agents command has not run since.\n", name)
+			continue
+		}
+		found = true
+		fmt.Fprintf(&b, "%s: work as %s says.\n", name, display(cwd, file))
+	}
+	if !found {
+		return "Nothing to audit by: " + b.String()
+	}
+	return "The human asked for an audit: it edits nothing, and no mode changes.\n" + b.String()
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // allow answers /specrig:allow [area]: with no name it lists the areas the mode
