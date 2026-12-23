@@ -4,23 +4,41 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/specrig/specrig/service"
 )
 
-// A monorepo with two services, and a guard stand-in that
-// answers as the test says and records what it was asked. Unless the test gives
-// rules, the stand-in predates them.
+const (
+	steps  = `{"name":"steps","paths":["tests/steps/"],"grant":["platform"]}`
+	csproj = `{"name":"csproj","paths":["tests/Specs.csproj"],"modes":["platform"],"grant":["redgreen"]}`
+	events = `{"name":"events","paths":["../../shared/api/events/"],"modes":["spec","platform"]}`
+)
+
+func rules(areas ...string) string {
+	return `{"specrig":"rules/1","modes":[` +
+		`{"name":"spec","opens":["cases"],"allows":"the cases","brief":"Write the cases, stop."},` +
+		`{"name":"redgreen","opens":["tests","production"],"allows":"the steps and the code","brief":"Make them green, stop."},` +
+		`{"name":"platform","opens":["platform","production"],"allows":"the harness","brief":"Change the harness, stop."},` +
+		`{"name":"auto","opens":["cases","tests","production"],"includes":["spec","redgreen"],"offered":false,"allows":"both","brief":"The whole cycle, stop."}],` +
+		`"classes":[{"name":"platform","patterns":["specrig.yaml","tests/internal/"]},{"name":"cases","patterns":["tests/feature/**/*.feature"]},` +
+		`{"name":"tests","patterns":["tests/"]},{"name":"production"}],` +
+		`"areas":[` + strings.Join(areas, ",") + `]}`
+}
+
+// A monorepo with two services, and a stand-in for their tools that prints the
+// rules of each, none for a tool that has none, and records whose it was asked.
 type fixture struct {
 	root, svc, other string
 	h                hook
-	rules            string
-	calls            []string
+	rules            map[string]string
+	asked            []string
 }
 
-func newFixture(t *testing.T, answer func(args []string) (string, error)) *fixture {
+func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	root := t.TempDir()
 	f := &fixture{root: service.Resolve(root)}
@@ -35,20 +53,16 @@ func newFixture(t *testing.T, answer func(args []string) (string, error)) *fixtu
 	}
 	f.svc = service.Resolve(filepath.Join(root, "services", "kostej"))
 	f.other = service.Resolve(filepath.Join(root, "services", "shark"))
-	f.h = hook{data: t.TempDir(), run: func(dir string, args ...string) (string, error) {
-		if args[0] == "rules" {
-			if f.rules == "" || dir != f.other {
-				return `Unknown command "rules"`, errors.New("exit status 1")
-			}
-			return f.rules, nil
+	f.rules = map[string]string{f.svc: rules(steps, csproj), f.other: rules(steps, csproj)}
+	f.h = hook{data: t.TempDir(), now: time.Now, run: func(dir string) (string, error) {
+		f.asked = append(f.asked, dir)
+		if f.rules[dir] == "" {
+			return `Unknown command "rules"`, errors.New("exit status 1")
 		}
-		f.calls = append(f.calls, dir+" "+strings.Join(args, " "))
-		return answer(args)
+		return f.rules[dir], nil
 	}}
 	return f
 }
-
-func allowing(args []string) (string, error) { return "brief of " + args[1], nil }
 
 func (f *fixture) prompt(text string) string {
 	return f.h.prompt(input{SessionID: "s1", Cwd: f.root, Prompt: text})
@@ -60,37 +74,43 @@ func (f *fixture) edit(path string) *decision {
 	return f.h.edit(in)
 }
 
-func (f *fixture) last() string { return f.calls[len(f.calls)-1] }
+func refusal(d *decision) string {
+	if d == nil || d.HookSpecificOutput == nil || d.HookSpecificOutput.PermissionDecision != "deny" {
+		return ""
+	}
+	return d.HookSpecificOutput.PermissionDecisionReason
+}
 
 func TestPromptSwitchesTheServiceNamedByItsPath(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	out := f.prompt("/specrig:spec ./services/kostej PROJ-1 fix the layout")
 
 	st := f.h.load("s1")
 	if st.Mode != "spec" || st.modeOf(f.svc) != "spec" || st.modeOf(f.other) != unswitched {
 		t.Errorf("state %+v", st)
 	}
-	if !strings.Contains(out, "switched to spec mode, for services/kostej") || !strings.Contains(out, "brief of spec") {
+	if !strings.Contains(out, "switched to spec mode, for services/kostej") ||
+		!strings.Contains(out, "Mode: spec\nWrite the cases, stop.\nMay be edited: the cases.") {
 		t.Errorf("context:\n%s", out)
 	}
 }
 
 func TestASwitchNamesWhereTheServicesStepsAre(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	if err := os.MkdirAll(filepath.Join(f.svc, "specrig"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	out := f.prompt("/specrig:spec ./services/kostej ./services/shark")
 
-	if !strings.Contains(out, "services/kostej:\nbrief of spec\nThe files the mode names are in services/kostej/specrig/.") ||
+	if !strings.Contains(out, "May be edited: the cases.\nThe files the mode names are in services/kostej/specrig/.") ||
 		strings.Contains(out, "services/shark/specrig") {
 		t.Errorf("context:\n%s", out)
 	}
 }
 
 func TestAnAuditNamesEachServicesAuditAndChangesNoMode(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	if err := os.MkdirAll(filepath.Join(f.svc, "specrig"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -108,15 +128,15 @@ func TestAnAuditNamesEachServicesAuditAndChangesNoMode(t *testing.T) {
 	if st := f.h.load("s1"); st.Mode != "spec" || st.modeOf(f.other) != "spec" || st.modeOf(f.svc) != unswitched {
 		t.Errorf("state %+v", st)
 	}
-	if len(f.calls) != 1 {
-		t.Errorf("the guard was asked %v", f.calls)
+	if len(f.asked) != 1 {
+		t.Errorf("asked %v", f.asked)
 	}
 }
 
 // No layout of a repository is assumed, so a bare name is the task's text even
 // when a service directory carries it.
 func TestPromptTakesAServiceOnlyByItsPath(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	f.prompt("/specrig:spec kostej")
 	if st := f.h.load("s1"); st.Mode != "" {
 		t.Errorf("a bare name switched %+v", st)
@@ -124,16 +144,16 @@ func TestPromptTakesAServiceOnlyByItsPath(t *testing.T) {
 }
 
 func TestPromptLeavesOtherTextAlone(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	for _, text := range []string{"please fix specrig.yaml", "/other:spec ./services/kostej"} {
-		if out := f.prompt(text); out != "" || len(f.calls) != 0 {
-			t.Errorf("%q produced %q and %d guard calls", text, out, len(f.calls))
+		if out := f.prompt(text); out != "" || len(f.asked) != 0 {
+			t.Errorf("%q produced %q and asked %v", text, out, f.asked)
 		}
 	}
 }
 
 func TestPromptWithNoServiceSwitchesNothing(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	out := f.prompt("/specrig:spec")
 	if !strings.Contains(out, "Nothing was switched") || f.h.load("s1").Mode != "" {
 		t.Errorf("context %q, state %+v", out, f.h.load("s1"))
@@ -141,7 +161,7 @@ func TestPromptWithNoServiceSwitchesNothing(t *testing.T) {
 }
 
 func TestACommandWithoutAPathActsOnTheServicesNamedBefore(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	f.prompt("/specrig:spec ./services/kostej ./services/shark")
 	f.prompt("/specrig:redgreen")
 	st := f.h.load("s1")
@@ -151,7 +171,7 @@ func TestACommandWithoutAPathActsOnTheServicesNamedBefore(t *testing.T) {
 }
 
 func TestNamingFewerServicesResetsTheRest(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	f.prompt("/specrig:spec ./services/kostej ./services/shark")
 	f.prompt("/specrig:redgreen ./services/kostej")
 	st := f.h.load("s1")
@@ -161,76 +181,43 @@ func TestNamingFewerServicesResetsTheRest(t *testing.T) {
 }
 
 func TestEditIsCheckedInTheSessionsMode(t *testing.T) {
-	f := newFixture(t, func(args []string) (string, error) {
-		if args[0] == "guard" {
-			return "Error: spec mode does not allow specrig.yaml; platform mode does", errors.New("exit status 1")
-		}
-		return allowing(args)
-	})
+	f := newFixture(t)
 	f.prompt("/specrig:spec ./services/shark")
 
-	d := f.edit(filepath.Join(f.other, "specrig.yaml"))
-
-	if d == nil || d.HookSpecificOutput == nil || d.HookSpecificOutput.PermissionDecision != "deny" {
-		t.Fatalf("decision = %+v", d)
+	if d := f.edit(filepath.Join(f.other, "tests", "feature", "pay.feature")); d != nil {
+		t.Errorf("a case: %+v", d)
 	}
-	if reason := d.HookSpecificOutput.PermissionDecisionReason; !strings.Contains(reason, "platform mode does") ||
-		!strings.Contains(reason, "/specrig:<mode> ./services/shark") {
-		t.Errorf("reason = %q", reason)
+	if reason := refusal(f.edit(filepath.Join(f.other, "specrig.yaml"))); reason != "spec mode does not allow specrig.yaml; platform mode does — "+
+		"stop and ask the human for it. The human switches with /specrig:<mode> ./services/shark." {
+		t.Errorf("the marker: %q", reason)
 	}
-	if !strings.HasSuffix(f.last(), "guard spec "+filepath.Join(f.other, "specrig.yaml")) {
-		t.Errorf("asked the guard %q", f.last())
-	}
-}
-
-const rules = `{"specrig":"rules/1","modes":[` +
-	`{"name":"spec","opens":["cases"],"allows":"the cases","brief":"Write the cases, stop."},` +
-	`{"name":"redgreen","opens":["tests","production"],"allows":"the steps and the code","brief":"Make them green, stop."}],` +
-	`"classes":[{"name":"cases","patterns":["tests/feature/**/*.feature"]},{"name":"tests","patterns":["tests/"]},{"name":"production"}],` +
-	`"areas":[]}`
-
-func TestAServiceWithRulesIsCheckedWithoutAskingItsTool(t *testing.T) {
-	f := newFixture(t, allowing)
-	f.rules = rules
-	out := f.prompt("/specrig:redgreen ./services/shark")
-
-	d := f.edit(filepath.Join(f.other, "tests", "feature", "pay.feature"))
-
-	if !strings.Contains(out, "Mode: redgreen\nMake them green, stop.\nMay be edited: the steps and the code.") {
-		t.Errorf("context:\n%s", out)
-	}
-	if d == nil || d.HookSpecificOutput == nil ||
-		d.HookSpecificOutput.PermissionDecisionReason != "redgreen mode does not allow tests/feature/pay.feature; spec mode does — "+
-			"stop and ask the human for it. The human switches with /specrig:<mode> ./services/shark." {
-		t.Fatalf("decision = %+v", d)
-	}
-	if d := f.edit(filepath.Join(f.other, "src", "pay.ts")); d != nil || len(f.calls) != 0 {
-		t.Errorf("decision %+v, calls %v", d, f.calls)
+	if len(f.asked) != 1 {
+		t.Errorf("asked %v", f.asked)
 	}
 }
 
 // While a task is on, a service it does not name is closed whole — a grant or a
 // platform mode for one service reaches no other.
 func TestAServiceOutsideTheTaskIsClosed(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	f.prompt("/specrig:platform ./services/kostej")
-	f.prompt("/specrig:allow gomod")
-	calls := len(f.calls)
-
-	d := f.edit(filepath.Join(f.other, "package.json"))
-
-	if d == nil || d.HookSpecificOutput == nil || !strings.Contains(d.HookSpecificOutput.PermissionDecisionReason, "services/shark is not in this task") {
-		t.Fatalf("decision = %+v", d)
+	f.prompt("/specrig:allow steps")
+	if d := f.edit(filepath.Join(f.svc, "tests", "steps", "pay.go")); d != nil {
+		t.Fatalf("a step on the grant: %+v", d)
 	}
-	if len(f.calls) != calls {
-		t.Errorf("a guard was asked about a service outside the task: %v", f.calls[calls:])
+
+	if reason := refusal(f.edit(filepath.Join(f.other, "tests", "steps", "pay.go"))); !strings.Contains(reason, "services/shark is not in this task") {
+		t.Errorf("reason = %q", reason)
+	}
+	if slices.Contains(f.asked, f.other) {
+		t.Errorf("asked %v", f.asked)
 	}
 }
 
 // An agent staging a commit copies files, a marker among them, into its
 // scratchpad; that copy is not a service anyone reviews.
 func TestACopyInATemporaryDirectoryIsNotChecked(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	scratch := t.TempDir()
 	copied := filepath.Join(scratch, "commit", "services", "dungeon")
 	if err := os.MkdirAll(copied, 0o755); err != nil {
@@ -241,25 +228,26 @@ func TestACopyInATemporaryDirectoryIsNotChecked(t *testing.T) {
 	}
 	f.h.scratch = []string{service.Resolve(scratch)}
 	f.prompt("/specrig:redgreen ./services/kostej")
-	calls := len(f.calls)
 
-	if d := f.edit(filepath.Join(copied, "Makefile")); d != nil || len(f.calls) != calls {
-		t.Errorf("decision %+v, calls %v", d, f.calls[calls:])
+	if d := f.edit(filepath.Join(copied, "Makefile")); d != nil || len(f.asked) != 1 {
+		t.Errorf("decision %+v, asked %v", d, f.asked)
 	}
 }
 
 func TestWithNoModeSwitchedEveryServiceIsInRedgreen(t *testing.T) {
-	f := newFixture(t, allowing)
-	f.edit(filepath.Join(f.other, "src", "Orders.cs"))
-	if want := f.other + " guard redgreen " + filepath.Join(f.other, "src", "Orders.cs"); f.last() != want {
-		t.Errorf("asked %q, want %q", f.last(), want)
+	f := newFixture(t)
+	if d := f.edit(filepath.Join(f.other, "src", "Orders.cs")); d != nil {
+		t.Errorf("the code: %+v", d)
+	}
+	if reason := refusal(f.edit(filepath.Join(f.other, "tests", "feature", "pay.feature"))); !strings.HasPrefix(reason, "redgreen mode does not allow") {
+		t.Errorf("a case: %q", reason)
 	}
 }
 
 func TestDotDotDotNamesEveryServiceBelow(t *testing.T) {
 	for _, arg := range []string{"./...", "./services/...", "services/..."} {
 		t.Run(arg, func(t *testing.T) {
-			f := newFixture(t, allowing)
+			f := newFixture(t)
 			f.prompt("/specrig:platform " + arg)
 			st := f.h.load("s1")
 			if st.modeOf(f.svc) != "platform" || st.modeOf(f.other) != "platform" {
@@ -272,7 +260,7 @@ func TestDotDotDotNamesEveryServiceBelow(t *testing.T) {
 // Even with a task already on, a selection that finds nothing says so rather than
 // falling back to the task's services.
 func TestDotDotDotBelowNoServiceSwitchesNothing(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	f.prompt("/specrig:spec ./services/kostej")
 	if err := os.MkdirAll(filepath.Join(f.root, "docs"), 0o755); err != nil {
 		t.Fatal(err)
@@ -283,78 +271,64 @@ func TestDotDotDotBelowNoServiceSwitchesNothing(t *testing.T) {
 	}
 }
 
-func TestAGrantReachesTheGuardUntilTheModeChanges(t *testing.T) {
-	f := newFixture(t, allowing)
+func TestAGrantOpensItsAreaUntilTheModeChanges(t *testing.T) {
+	f := newFixture(t)
+	project := filepath.Join(f.other, "tests", "Specs.csproj")
 	f.prompt("/specrig:redgreen ./services/shark")
-	out := f.prompt("/specrig:allow csproj")
-	if !strings.Contains(out, "granted csproj") || !strings.Contains(f.last(), "grant redgreen csproj") {
-		t.Fatalf("allow: %q, calls %v", out, f.calls)
+	if reason := refusal(f.edit(project)); !strings.Contains(reason, "the csproj grant in redgreen mode") ||
+		!strings.HasSuffix(reason, ", and grants with /specrig:allow <area>.") {
+		t.Errorf("before the grant: %q", reason)
 	}
 
-	f.edit(filepath.Join(f.other, "tests", "Specs.csproj"))
-	if !strings.HasSuffix(f.last(), "--grant csproj") {
-		t.Errorf("the guard was asked %q", f.last())
+	if out := f.prompt("/specrig:allow csproj"); !strings.Contains(out, "granted csproj") {
+		t.Fatalf("allow: %q", out)
+	}
+	if d := f.edit(project); d != nil {
+		t.Errorf("on the grant: %+v", d)
 	}
 
 	f.prompt("/specrig:spec")
-	f.edit(filepath.Join(f.other, "tests", "Specs.csproj"))
-	if strings.Contains(f.last(), "--grant") {
-		t.Errorf("a grant outlived its mode: %q", f.last())
+	f.prompt("/specrig:redgreen")
+	if refusal(f.edit(project)) == "" {
+		t.Error("a grant outlived its mode")
 	}
 }
 
-func TestAGrantTheGuardRejectsIsNotKept(t *testing.T) {
-	f := newFixture(t, func(args []string) (string, error) {
-		if args[0] == "grant" {
-			return "Error: the gomod area is not granted in spec mode", errors.New("exit status 1")
-		}
-		return allowing(args)
-	})
+func TestAGrantTheRulesRejectIsNotKept(t *testing.T) {
+	f := newFixture(t)
 	f.prompt("/specrig:spec ./services/kostej")
-	f.prompt("/specrig:allow gomod")
-	if granted := f.h.load("s1").Granted; len(granted) != 0 {
-		t.Errorf("granted %v", granted)
+	out := f.prompt("/specrig:allow csproj")
+	if granted := f.h.load("s1").Granted; len(granted) != 0 || !strings.Contains(out, "not granted in spec mode") {
+		t.Errorf("context %q, granted %v", out, granted)
 	}
 }
 
 // A path in no service goes to every service the task names, and one that claims
 // it decides.
 func TestASharedPathIsAskedOfTheTasksServices(t *testing.T) {
-	event := filepath.Join("shared", "api", "events", "price.go")
-	f := newFixture(t, func(args []string) (string, error) {
-		if args[0] == "guard" && strings.HasSuffix(args[2], event) {
-			return "Error: redgreen mode does not allow it; spec mode does", errors.New("exit status 1")
-		}
-		return allowing(args)
-	})
-	f.prompt("/specrig:redgreen ./services/kostej")
-	d := f.edit(filepath.Join(f.root, event))
-	if d == nil || d.HookSpecificOutput == nil {
-		t.Fatalf("decision = %+v, calls %v", d, f.calls)
+	f := newFixture(t)
+	f.rules[f.other] = rules(events)
+	f.prompt("/specrig:redgreen ./services/kostej ./services/shark")
+
+	reason := refusal(f.edit(filepath.Join(f.root, "shared", "api", "events", "price.go")))
+
+	if !strings.Contains(reason, "spec mode, or platform mode does") {
+		t.Errorf("reason = %q", reason)
 	}
 }
 
 func TestASharedPathNoServiceClaimsIsNotChecked(t *testing.T) {
-	f := newFixture(t, func(args []string) (string, error) {
-		if args[0] == "guard" {
-			return "unclaimed: no area of this service names it", nil
-		}
-		return allowing(args)
-	})
+	f := newFixture(t)
 	f.prompt("/specrig:spec ./services/kostej ./services/shark")
 	if d := f.edit(filepath.Join(f.root, "docs", "readme.md")); d != nil {
 		t.Errorf("decision = %+v", d)
 	}
-	if len(f.calls) != 4 {
-		t.Errorf("expected both services asked, calls %v", f.calls)
-	}
 }
 
-// A service whose guard predates the modes, or that has none, must stay editable.
-func TestAGuardWithNoModesIsWarnedAboutOnceAndNeverBlocks(t *testing.T) {
-	f := newFixture(t, func([]string) (string, error) {
-		return `Unknown command "guard"`, errors.New("exit status 1")
-	})
+// A service whose tool has no rules, or that names none, must stay editable.
+func TestAToolWithNoRulesIsWarnedAboutOnceAndNeverBlocks(t *testing.T) {
+	f := newFixture(t)
+	f.rules[f.other] = ""
 	first := f.edit(filepath.Join(f.other, "specrig.yaml"))
 	second := f.edit(filepath.Join(f.other, "specrig.yaml"))
 
@@ -369,7 +343,7 @@ func TestAGuardWithNoModesIsWarnedAboutOnceAndNeverBlocks(t *testing.T) {
 // redgreen is also where every service is with no task, so its name alone does not
 // tell the agent whether the specification was approved.
 func TestSwitchingToRedgreenSaysWhetherItIsTheApproval(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	f.prompt("/specrig:spec ./services/shark")
 	if out := f.prompt("/specrig:redgreen"); !strings.Contains(out, "This switch is the approval") {
 		t.Errorf("from spec mode:\n%s", out)
@@ -380,14 +354,14 @@ func TestSwitchingToRedgreenSaysWhetherItIsTheApproval(t *testing.T) {
 }
 
 func TestSessionStartWithNoModeSaysNoTaskHasStarted(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	if out := f.h.sessionStart(input{SessionID: "s1", Cwd: f.root}); !strings.Contains(out, "No mode is switched on: every service is in redgreen") {
 		t.Errorf("context:\n%s", out)
 	}
 }
 
 func TestSessionStartAnnouncesThePluginAndTheMode(t *testing.T) {
-	f := newFixture(t, allowing)
+	f := newFixture(t)
 	f.prompt("/specrig:redgreen ./services/kostej")
 	out := f.h.sessionStart(input{SessionID: "s1", Cwd: f.root})
 	if !strings.Contains(out, "specrig plugin active") || !strings.Contains(out, "redgreen, for services/kostej") {

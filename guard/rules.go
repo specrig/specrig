@@ -162,7 +162,7 @@ func (r Rules) Check(mode Mode, abs string, granted []string) (Verdict, []string
 	case "humans":
 		return Refused, []string{}, shown + " belongs to the humans who own the service; no mode allows it"
 	case "generated":
-		return Refused, []string{}, shown + " is generated: the stack's tool writes it, in any mode, and never by hand"
+		return Refused, []string{}, shown + " is generated: the stack's tool or the suite writes it, in any mode, and never by hand"
 	}
 
 	a, claimed := r.area(names)

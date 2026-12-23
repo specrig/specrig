@@ -8,13 +8,10 @@ import (
 	"testing"
 )
 
-func TestTheAnswerIsFoundBehindWhatALauncherPrints(t *testing.T) {
-	if v, text := classify("Building...\nError: spec mode does not allow src/Program.cs", errors.New("exit status 1")); v != Refused ||
-		text != "spec mode does not allow src/Program.cs" {
-		t.Errorf("refusal: %v %q", v, text)
-	}
-	if v, text := classify("go: downloading x\nunclaimed: no area names it", nil); v != Unclaimed || text != "unclaimed: no area names it" {
-		t.Errorf("unclaimed: %v %q", v, text)
+func TestARefusalIsFoundBehindWhatALauncherPrints(t *testing.T) {
+	if v, text := classify("Building...\nError: agents.areas.deps names no paths", errors.New("exit status 1")); v != Refused ||
+		text != "agents.areas.deps names no paths" {
+		t.Errorf("%v %q", v, text)
 	}
 }
 
@@ -39,7 +36,7 @@ func TestTheToolTheMarkerNamesIsAsked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "specrig.yaml"), []byte("guard: [dotnet, specrig]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if argv, err := toolOf(dir, "rules"); err != nil || !slices.Equal(argv, []string{"dotnet", "specrig", "rules"}) {
+	if argv, err := toolOf(dir); err != nil || !slices.Equal(argv, []string{"dotnet", "specrig", "rules"}) {
 		t.Errorf("specrig.yaml: %q, %v", argv, err)
 	}
 
@@ -47,7 +44,7 @@ func TestTheToolTheMarkerNamesIsAsked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bare, "specrig.yaml"), []byte("flows: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := Tool(bare, "rules")
+	out, err := Tool(bare)
 	if v, _ := classify(out, err); v != NoModes {
 		t.Errorf("a specrig.yaml naming no guard: %q, %v", out, err)
 	}

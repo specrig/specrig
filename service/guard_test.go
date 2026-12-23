@@ -31,40 +31,30 @@ func printed(t *testing.T) string {
 	return string(body)
 }
 
-// A service whose tool answers as the test says, and the commands it was asked.
+// A service whose tool answers as the test says, and how many times it was asked.
 type fixture struct {
 	svc   string
 	g     Guard
-	calls []string
+	asked int
 }
 
-func newFixture(t *testing.T, answer func(args []string) (string, error)) *fixture {
+func newFixture(t *testing.T, answer func() (string, error)) *fixture {
 	t.Helper()
 	f := &fixture{svc: Resolve(t.TempDir())}
 	if err := os.WriteFile(filepath.Join(f.svc, "specrig.yaml"), []byte("guard: [npx, --no, specrig]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.g = Guard{Cache: t.TempDir(), Scope: "s1", Run: func(dir string, args ...string) (string, error) {
-		f.calls = append(f.calls, strings.Join(args, " "))
-		return answer(args)
+	f.g = Guard{Cache: t.TempDir(), Scope: "s1", Run: func(string) (string, error) {
+		f.asked++
+		return answer()
 	}}
 	return f
-}
-
-func (f *fixture) asked(command string) int {
-	n := 0
-	for _, c := range f.calls {
-		if strings.HasPrefix(c, command+" ") || c == command {
-			n++
-		}
-	}
-	return n
 }
 
 func (f *fixture) path(rel string) string { return filepath.Join(f.svc, rel) }
 
 func TestTheRulesAnswerEveryQuestion(t *testing.T) {
-	f := newFixture(t, func([]string) (string, error) { return printed(t), nil })
+	f := newFixture(t, func() (string, error) { return printed(t), nil })
 
 	if v, text := f.g.Check(f.svc, "redgreen", f.path("tests/feature/pay.feature"), nil); v != Refused ||
 		text != "redgreen mode does not allow tests/feature/pay.feature; spec mode does — stop and ask the human for it" {
@@ -85,51 +75,50 @@ func TestTheRulesAnswerEveryQuestion(t *testing.T) {
 	if v, text := f.g.Grant(f.svc, "spec", "deps"); v != Refused || !strings.Contains(text, "not granted in spec mode") {
 		t.Errorf("grant: %v %q", v, text)
 	}
-	if f.asked("rules") != 1 || len(f.calls) != 1 {
-		t.Errorf("calls %q", f.calls)
+	if f.asked != 1 {
+		t.Errorf("asked %d times", f.asked)
 	}
 }
 
 func TestRulesAreReadAgainInAnotherScope(t *testing.T) {
-	f := newFixture(t, func([]string) (string, error) { return printed(t), nil })
+	f := newFixture(t, func() (string, error) { return printed(t), nil })
 	f.g.Mode(f.svc, "spec")
 	f.g.Scope = "s2"
 	f.g.Mode(f.svc, "spec")
-	if f.asked("rules") != 2 {
-		t.Errorf("calls %q", f.calls)
+	if f.asked != 2 {
+		t.Errorf("asked %d times", f.asked)
 	}
 }
 
 // Platform mode edits the marker — an area, the tool it names — and the next
 // edit is checked against what it says now.
 func TestRulesAreReadAgainWhenTheMarkerChanges(t *testing.T) {
-	f := newFixture(t, func([]string) (string, error) { return printed(t), nil })
+	f := newFixture(t, func() (string, error) { return printed(t), nil })
 	f.g.Mode(f.svc, "spec")
 	if err := os.WriteFile(f.path("specrig.yaml"), []byte("guard: [npx, --no, specrig]\nagents: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f.g.Mode(f.svc, "spec")
-	if f.asked("rules") != 2 {
-		t.Errorf("calls %q", f.calls)
+	if f.asked != 2 {
+		t.Errorf("asked %d times", f.asked)
 	}
 }
 
-func TestAToolOlderThanRulesIsAskedTheCommands(t *testing.T) {
-	f := newFixture(t, func(args []string) (string, error) {
-		if args[0] == "rules" {
-			return `Unknown command "rules"`, errors.New("exit status 1")
-		}
-		return "", nil
-	})
-	f.g.Check(f.svc, "redgreen", f.path("src/a.ts"), []string{"deps"})
-	f.g.Grant(f.svc, "redgreen", "")
-	if f.asked("rules") != 1 || f.calls[1] != "guard redgreen "+f.path("src/a.ts")+" --grant deps" || f.calls[2] != "grant redgreen" {
-		t.Errorf("calls %q", f.calls)
+func TestAToolWithNoRulesHasNoModes(t *testing.T) {
+	f := newFixture(t, func() (string, error) { return `Unknown command "rules"`, errors.New("exit status 1") })
+	if v, text := f.g.Check(f.svc, "redgreen", f.path("src/a.ts"), nil); v != NoModes {
+		t.Errorf("check: %v %q", v, text)
+	}
+	if v, text := f.g.Mode(f.svc, "spec"); v != NoModes {
+		t.Errorf("mode: %v %q", v, text)
+	}
+	if v, text := f.g.Grant(f.svc, "redgreen", "deps"); v != NoModes {
+		t.Errorf("grant: %v %q", v, text)
 	}
 }
 
 func TestRulesAreFoundBehindWhatALauncherPrints(t *testing.T) {
-	f := newFixture(t, func([]string) (string, error) {
+	f := newFixture(t, func() (string, error) {
 		return "Tool 'specrig' (version '0.3.0') was restored.\n" + printed(t), nil
 	})
 	if v, text := f.g.Mode(f.svc, "spec"); v != OK {
@@ -145,7 +134,7 @@ func TestRulesThatDoNotReadAreAGuardThatDidNotRun(t *testing.T) {
 		"nothing like rules": "ok",
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, func([]string) (string, error) { return out, nil })
+			f := newFixture(t, func() (string, error) { return out, nil })
 			if v, text := f.g.Check(f.svc, "spec", f.path("src/a.ts"), nil); v != Broken || !strings.HasPrefix(text, "rules: ") {
 				t.Errorf("%v %q", v, text)
 			}
@@ -156,7 +145,7 @@ func TestRulesThatDoNotReadAreAGuardThatDidNotRun(t *testing.T) {
 // The tool refuses what the marker says — an area with no paths — and every edit
 // is refused with its reason until the marker is fixed.
 func TestAToolRefusingItsRulesRefusesEveryEdit(t *testing.T) {
-	f := newFixture(t, func([]string) (string, error) {
+	f := newFixture(t, func() (string, error) {
 		return "Error: specrig.yaml: agents.areas.deps names no paths", errors.New("exit status 1")
 	})
 	for range 2 {
@@ -165,15 +154,15 @@ func TestAToolRefusingItsRulesRefusesEveryEdit(t *testing.T) {
 			t.Errorf("%v %q", v, text)
 		}
 	}
-	if f.asked("rules") != 2 {
-		t.Errorf("calls %q", f.calls)
+	if f.asked != 2 {
+		t.Errorf("asked %d times", f.asked)
 	}
 }
 
 // Otherwise nothing could fix it: platform mode is where the marker is edited, and
 // a marker that does not hold names no modes to switch to.
 func TestAMarkerTheToolRefusesIsFixedInPlatformModeAlone(t *testing.T) {
-	f := newFixture(t, func([]string) (string, error) {
+	f := newFixture(t, func() (string, error) {
 		return "Error: specrig.yaml: agents.areas.deps names no paths", errors.New("exit status 1")
 	})
 	if v, text := f.g.Mode(f.svc, "platform"); v != OK || !strings.Contains(text, "May be edited: specrig.yaml, until it holds.") {

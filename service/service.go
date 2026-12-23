@@ -1,6 +1,5 @@
-// Package service finds the service of a path and answers guard/1 for it: from
-// the rules its stack's tool prints, rules/1, or by asking a tool older than
-// them.
+// Package service finds the service of a path and answers guard/1 for it from the
+// rules its stack's tool prints, rules/1.
 package service
 
 import (

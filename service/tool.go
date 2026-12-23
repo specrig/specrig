@@ -2,7 +2,7 @@ package service
 
 import (
 	"bytes"
-	"fmt"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,16 +10,16 @@ import (
 	"strings"
 )
 
-// Run asks the tool the marker in dir names; args are guard/1's.
-type Run func(dir string, args ...string) (string, error)
+// Run asks the tool the marker in dir names for its rules.
+type Run func(dir string) (string, error)
 
 // Tool is the Run that runs the tool.
-func Tool(dir string, args ...string) (string, error) {
-	argv, err := toolOf(dir, args[0])
+func Tool(dir string) (string, error) {
+	argv, err := toolOf(dir)
 	if err != nil {
 		return err.Error(), err
 	}
-	cmd := exec.Command(argv[0], append(argv[1:], args[1:]...)...)
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -28,23 +28,19 @@ func Tool(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), err
 }
 
-type noGuard struct{ command string }
+// Worded as a tool that has no rules, which a service naming none is.
+var errNoGuard = errors.New(`Unknown command "rules": ` + marker + " names no guard")
 
-// Worded as a guard that predates the command, which a service with none is.
-func (e noGuard) Error() string {
-	return fmt.Sprintf("Unknown command %q: %s names no guard", e.command, marker)
-}
-
-func toolOf(dir, command string) ([]string, error) {
+func toolOf(dir string) ([]string, error) {
 	body, err := os.ReadFile(filepath.Join(dir, marker))
 	if err != nil {
 		return nil, err
 	}
 	argv := guardIn(string(body))
 	if len(argv) == 0 {
-		return nil, noGuard{command}
+		return nil, errNoGuard
 	}
-	return append(argv, command), nil
+	return append(argv, "rules"), nil
 }
 
 // guardIn reads the top-level guard key of specrig.yaml: a flow list, a block
@@ -103,25 +99,20 @@ const (
 	OK        Verdict = iota
 	Unclaimed         // outside the service, and no area of it names the path
 	Refused           // the guard answered no, with a reason
-	NoModes           // the service has no guard, or one that predates the command
+	NoModes           // the service names no guard, or one that has no rules
 	Broken            // the guard did not run
 )
 
-// A guard prints "Error: <reason>" or `Unknown command "x"`, perhaps after its
+// A guard prints "Error: <reason>" or `Unknown command "rules"`, perhaps after its
 // launcher's own output — a build, a download; anything else is a failure to run.
 func classify(out string, err error) (Verdict, string) {
 	lines := strings.Split(out, "\n")
-	at := func(prefix string) int {
-		return slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, prefix) })
-	}
+	refusal := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "Error: ") })
 	switch {
 	case err == nil:
-		if i := at("unclaimed"); i >= 0 {
-			return Unclaimed, strings.Join(lines[i:], "\n")
-		}
 		return OK, out
-	case at("Error: ") >= 0:
-		return Refused, strings.TrimPrefix(strings.Join(lines[at("Error: "):], "\n"), "Error: ")
+	case refusal >= 0:
+		return Refused, strings.TrimPrefix(strings.Join(lines[refusal:], "\n"), "Error: ")
 	case strings.Contains(out, "Unknown command"):
 		return NoModes, out
 	case out != "":

@@ -1,10 +1,10 @@
 specrig: guard-fixtures/1
 
-# A service laid out as specrig's tools lay one out: records generate writes, a
-# record the suite writes with descriptions by hand, the cases at any depth.
+# A service laid out as specrig's tools lay one out: records generate and the suite
+# write, the cases at any depth.
 root: /work/shop
 layout:
-  generated: [tests/surface.yaml, tests/checks.yaml]
+  generated: [tests/surface.yaml, tests/checks.yaml, tests/flows.yaml]
   platform: [tests/internal/, tests/Specs.csproj, specrig.yaml, AGENTS.md, CLAUDE.md]
   cases: [tests/feature/**/*.feature]
   tests: [tests/]
@@ -13,9 +13,6 @@ areas:
     paths: [tests/Specs.csproj]
     modes: [platform]
     grant: [redgreen]
-  - name: flows
-    paths: [tests/flows.yaml]
-    modes: [spec, redgreen, platform]
   - name: steps
     paths: [tests/steps/]
     grant: [platform]
@@ -29,11 +26,10 @@ checks:
 
   - {mode: platform, path: tests/surface.yaml, verdict: refused, ways: []}
   - {mode: redgreen, path: tests/checks.yaml, verdict: refused, ways: []}
+  - {mode: spec, path: tests/flows.yaml, verdict: refused, ways: []}
+  - {mode: redgreen, path: tests/flows.yaml, verdict: refused, ways: []}
   - {mode: redgreen, path: specrig.md, verdict: refused, ways: []}
   - {mode: platform, path: specrig.md, verdict: refused, ways: []}
-
-  - {mode: spec, path: tests/flows.yaml, verdict: allowed}
-  - {mode: redgreen, path: tests/flows.yaml, verdict: allowed}
 
   - {mode: redgreen, path: tests/Specs.csproj, verdict: refused, ways: [platform mode, the csproj grant in redgreen mode]}
   - {mode: redgreen, grants: [csproj], path: tests/Specs.csproj, verdict: allowed}
@@ -54,7 +50,7 @@ checks:
   - {mode: auto, path: tests/feature/orders/pay.feature, verdict: allowed}
   - {mode: auto, path: tests/steps/OrderSteps.cs, verdict: allowed}
   - {mode: auto, path: src/Orders.cs, verdict: allowed}
-  - {mode: auto, path: tests/flows.yaml, verdict: allowed}
+  - {mode: auto, path: tests/flows.yaml, verdict: refused, ways: []}
   - {mode: auto, path: tests/internal/Harness.cs, verdict: refused, ways: [platform mode]}
   - {mode: auto, path: tests/Specs.csproj, verdict: refused, ways: [platform mode, the csproj grant in auto mode]}
   - {mode: auto, grants: [csproj], path: tests/Specs.csproj, verdict: allowed}

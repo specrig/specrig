@@ -6,13 +6,12 @@ import (
 	"strings"
 )
 
-// Brief is guard/1's mode answer: what a tool shows the agent when the human
-// switches to m.
+// Brief is what the agent is shown when the human switches to m.
 func Brief(m Mode) string {
 	return fmt.Sprintf("Mode: %s\n%s\nMay be edited: %s.", m.Name, m.Brief, m.Allows)
 }
 
-// Grant is guard/1's grant answer for one area.
+// Grant is what the agent is shown when the human grants one area.
 func (r Rules) Grant(m Mode, name string) (string, error) {
 	i := slices.IndexFunc(r.Areas, func(a Area) bool { return a.Name == name })
 	if i < 0 {
@@ -36,8 +35,7 @@ func (r Rules) Grant(m Mode, name string) (string, error) {
 		a.Name, m.Name, strings.Join(paths, ", ")), nil
 }
 
-// Grants is guard/1's grant answer with no area: the areas m opens on their own,
-// and those it takes as a grant.
+// Grants lists the areas m opens on their own, and those it takes as a grant.
 func (r Rules) Grants(m Mode) string {
 	var open, grants []string
 	for _, a := range r.Areas {

@@ -21,10 +21,9 @@ type Guard struct {
 }
 
 type kept struct {
-	Scope  string          `json:"scope"`
-	Stamp  string          `json:"stamp"`
-	Legacy bool            `json:"legacy,omitempty"` // the tool predates rules
-	Rules  *guard.Document `json:"rules,omitempty"`
+	Scope string          `json:"scope"`
+	Stamp string          `json:"stamp"`
+	Rules *guard.Document `json:"rules"`
 }
 
 // The mode a marker the tool refuses is fixed in, the protocol's name for it.
@@ -33,20 +32,13 @@ const fixing = "platform"
 func (g Guard) Check(svc, mode, path string, granted []string) (Verdict, string) {
 	r, v, text := g.rules(svc)
 	if r == nil {
-		if v == Refused {
-			if mode == fixing && filepath.Join(Resolve(filepath.Dir(path)), filepath.Base(path)) == filepath.Join(svc, marker) {
-				return OK, ""
-			}
-			return Refused, unheld(text) + " — stop and ask the human for it"
-		}
-		if v != OK {
+		if v != Refused {
 			return v, text
 		}
-		args := []string{"guard", mode, path}
-		for _, a := range granted {
-			args = append(args, "--grant", a)
+		if mode == fixing && filepath.Join(Resolve(filepath.Dir(path)), filepath.Base(path)) == filepath.Join(svc, marker) {
+			return OK, ""
 		}
-		return classify(g.Run(svc, args...))
+		return Refused, unheld(text) + " — stop and ask the human for it"
 	}
 	m, err := r.Mode(mode)
 	if err != nil {
@@ -67,16 +59,13 @@ func (g Guard) Check(svc, mode, path string, granted []string) (Verdict, string)
 func (g Guard) Mode(svc, mode string) (Verdict, string) {
 	r, v, text := g.rules(svc)
 	if r == nil {
-		if v == Refused && mode == fixing {
-			return OK, fmt.Sprintf("Mode: %s\n%s.\nMay be edited: %s, until it holds.", fixing, unheld(text), marker)
-		}
-		if v == Refused {
-			return Refused, unheld(text)
-		}
-		if v != OK {
+		if v != Refused {
 			return v, text
 		}
-		return classify(g.Run(svc, "mode", mode))
+		if mode == fixing {
+			return OK, fmt.Sprintf("Mode: %s\n%s.\nMay be edited: %s, until it holds.", fixing, unheld(text), marker)
+		}
+		return Refused, unheld(text)
 	}
 	m, err := r.Mode(mode)
 	if err != nil {
@@ -89,17 +78,10 @@ func (g Guard) Mode(svc, mode string) (Verdict, string) {
 func (g Guard) Grant(svc, mode, area string) (Verdict, string) {
 	r, v, text := g.rules(svc)
 	if r == nil {
-		if v == Refused {
-			return Refused, unheld(text)
-		}
-		if v != OK {
+		if v != Refused {
 			return v, text
 		}
-		args := []string{"grant", mode}
-		if area != "" {
-			args = append(args, area)
-		}
-		return classify(g.Run(svc, args...))
+		return Refused, unheld(text)
 	}
 	m, err := r.Mode(mode)
 	if err != nil {
@@ -115,28 +97,20 @@ func (g Guard) Grant(svc, mode, area string) (Verdict, string) {
 	return OK, out
 }
 
-// rules are nil with OK for a tool older than them, which is asked instead.
 func (g Guard) rules(svc string) (*guard.Rules, Verdict, string) {
 	stamp := stamp(svc)
 	k, ok := g.kept(svc)
 	if !ok || k.Scope != g.Scope || k.Stamp != stamp {
-		v, out := classify(g.Run(svc, "rules"))
-		switch v {
-		case NoModes:
-			k = kept{Scope: g.Scope, Stamp: stamp, Legacy: true}
-		case OK:
-			d, err := guard.Parse([]byte(lastObject(out)))
-			if err != nil {
-				return nil, Broken, "rules: " + err.Error()
-			}
-			k = kept{Scope: g.Scope, Stamp: stamp, Rules: &d}
-		default:
+		v, out := classify(g.Run(svc))
+		if v != OK {
 			return nil, v, out
 		}
+		d, err := guard.Parse([]byte(lastObject(out)))
+		if err != nil {
+			return nil, Broken, "rules: " + err.Error()
+		}
+		k = kept{Scope: g.Scope, Stamp: stamp, Rules: &d}
 		g.keep(svc, k)
-	}
-	if k.Legacy {
-		return nil, OK, ""
 	}
 	r, err := guard.NewOnDisk(svc, *k.Rules)
 	if err != nil {
@@ -185,7 +159,7 @@ func (g Guard) kept(svc string) (kept, bool) {
 		return kept{}, false
 	}
 	var k kept
-	if json.Unmarshal(body, &k) != nil || (!k.Legacy && k.Rules == nil) {
+	if json.Unmarshal(body, &k) != nil || k.Rules == nil {
 		return kept{}, false
 	}
 	return k, true

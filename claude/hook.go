@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/specrig/specrig/service"
 )
@@ -23,6 +24,8 @@ type hook struct {
 	// Temporary directories: a service copied into one is an agent's working
 	// copy — nobody reviews or commits it — so edits there are never checked.
 	scratch []string
+	self    string // the hook's binary, for the commands its messages name
+	now     func() time.Time
 }
 
 func (h hook) guard(session string) service.Guard {
@@ -47,6 +50,7 @@ type state struct {
 	// The services the last command named by path. A command naming none acts
 	// on them, so a path is typed once per task — there is no completion for it.
 	Services []string        `json:"services"`
+	Since    time.Time       `json:"since"`   // when the mode was switched on
 	Granted  []string        `json:"granted"` // areas granted on top of the mode; a switch clears them
 	Warned   map[string]bool `json:"warned"`  // services already told their guard does not answer
 }
@@ -68,7 +72,10 @@ func (h hook) sessionStart(in input) string {
 	if st.Mode != "" && len(st.Services) > 0 {
 		fmt.Fprintf(&b, "Current mode: %s, for %s.\n", st.Mode, h.names(in.Cwd, st.Services))
 	} else {
-		fmt.Fprintf(&b, "No mode is switched on: every service is in %s, and no Rule #11 task has started.\n", unswitched)
+		fmt.Fprintf(&b, "No mode is switched on: every service is in %s, and no Rule #11 task has started in this session.\n", unswitched)
+		b.WriteString(h.seen(in.Cwd))
+		b.WriteString("When you finish a task that began with a defect people met and never was in spec mode, " +
+			"end with the line `found: escaped 1`: the plugin counts them.\n")
 	}
 	if len(st.Granted) > 0 {
 		fmt.Fprintf(&b, "Granted: %s.\n", strings.Join(st.Granted, ", "))
@@ -104,6 +111,9 @@ func (h hook) prompt(in input) string {
 		return fmt.Sprintf("Nothing was switched: %s names no service below %s.\n",
 			strings.Join(empty, ", "), in.Cwd)
 	}
+	if command == "found" {
+		return h.tally(in.Cwd, named)
+	}
 	st := h.load(in.SessionID)
 	services := named
 	switch {
@@ -137,11 +147,7 @@ func (h hook) prompt(in input) string {
 		switch v {
 		case service.OK:
 			switched = true
-			if command == unswitched && st.modeOf(svc) == "spec" {
-				text += "\nThis switch is the approval of the specification handed over in spec mode."
-			} else if command == unswitched {
-				text += "\nThis switch is not an approval: the service was not in spec mode."
-			}
+			text += h.switching(in, st, svc, command)
 			if steps := filepath.Join(svc, "specrig"); isDir(steps) {
 				text += "\nThe files the mode names are in " + display(in.Cwd, steps) + "/."
 			}
@@ -155,10 +161,10 @@ func (h hook) prompt(in input) string {
 	if !switched {
 		return b.String()
 	}
-	st.Mode, st.Services, st.Granted = command, services, nil
+	st.Mode, st.Services, st.Since, st.Granted = command, services, h.now(), nil
 	h.save(in.SessionID, st)
 	return fmt.Sprintf("The human switched to %s mode, for %s; every other service is closed while it is on, "+
-		"and nothing is granted.\n\n%s", command, h.names(in.Cwd, services), b.String())
+		"and nothing is granted.\n\n%s%s", command, h.names(in.Cwd, services), b.String(), asks(command))
 }
 
 // audit answers /specrig:audit: it changes no mode, and names each service's
@@ -309,7 +315,10 @@ func (h hook) names(cwd string, services []string) string {
 	return strings.Join(shown, ", ")
 }
 
-var unsafe = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+var (
+	unsafe     = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+	unsafePath = regexp.MustCompile(`[^A-Za-z0-9_./-]`)
+)
 
 func (h hook) file(session string) string {
 	return filepath.Join(h.data, "sessions", unsafe.ReplaceAllString(session, "_")+".json")
